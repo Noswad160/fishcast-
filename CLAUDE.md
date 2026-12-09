@@ -22,7 +22,7 @@ Push to `main` → `.github/workflows/pages.yml` runs the tests and publishes th
 - `fishcast.v1`: `{ id: item }` where items have `kind`: `"spot"`, `"catch"` or `"trip"`.
   - spot: `name, lat, lon, water (lake|reservoir|pond|river), clarity, species[], structures[], notes, reading, gauge ("on"|"off"|unset)`
     and `cal [{t, water, est: {lagDays: estimate}}]`, the thermometer readings that calibrate the water estimate (last 30)
-  - catch: `spotId, t, species, lure, length, depth, count (0 = old "no bites" entry), snap (conditions + score), tripId`
+  - catch: `spotId, t, species, lure, length, depth, count (0 = old "no bites" entry), snap (conditions + score), tripId, loc {lat, lon, acc}` (loc: where the user stood, saved only if the GPS was good to 100 m)
   - trip: `spotId, species, start, end (null while running), hours [{t, frac, score}], fish (past trips), past`
 - `fishcast.cond.<spotId>`: cached forecast. UI preferences under other `fishcast.*` keys.
 - Backups are JSON exports of `fishcast.v1`; keep the item format backward compatible.
@@ -37,7 +37,14 @@ Push to `main` → `.github/workflows/pages.yml` runs the tests and publishes th
   then an air-temperature estimate. **Ponds don't use gauges by default** (`usesGauge`).
 - **USGS**: the forecast never waits for the gauge; the gauge loads in the background, at most every 30 minutes.
   Gauges come from api.waterdata.usgs.gov (new) and waterservices.usgs.gov (legacy) in parallel. The legacy one
-  shuts down on 2027-02-22; remove `loadGaugeLegacy` after that.
+  shuts down on 2027-02-22; remove `loadGaugeLegacy` after that, or sooner once the Water sheet has shown
+  "new USGS service" on a real river spot (each gauge records `src`: "new" or "legacy"). The new API has never been
+  reachable from the cloud sandbox, so it has only been tested against its documented format.
+- **Catch locations** are private: stored on the phone only and never sent anywhere. The catch form starts a fresh GPS
+  fix when it opens (`maximumAge: 0`), waits up to 5 s for it on Save, and says so when a catch has no location. The
+  Catches tab shows a map of located catches with a ring around the busiest 50-yard area (`catchClusters`). That line
+  must keep its "may just be where you fish most" caveat: there's no data on where the user fished without catching.
+  Backup files contain these locations, and the Spots tab says so.
 - **Report card** needs 3 trips, 6 hours and 5 fish before giving a verdict, and labels it an "early read" until
   10 trips and 15 fish. Don't let it overclaim.
 - **iPhone Safari quirks** already handled: Leaflet runs with `L_DISABLE_3D` (3D layers painted over sheets); the

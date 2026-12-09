@@ -490,11 +490,12 @@ async function loadGaugeOgc(spot, box) {
     getJSON(`${OGC}monitoring-locations/items/${id}?f=json`, 6000).catch(() => null),
   ]);
   const name = loc && loc.properties && loc.properties.monitoring_location_name;
-  return trendFromOgc(hist, name ? { ...g, name } : g);
+  return { ...trendFromOgc(hist, name ? { ...g, name } : g), src: "new" };
 }
 async function loadGaugeLegacy(spot, box) {
   const j = await getJSON(`https://waterservices.usgs.gov/nwis/iv/?format=json&bBox=${box}&parameterCd=00010&siteStatus=active&period=P3D`, 20000);
-  return parseGauges(j, spot);
+  const g = parseGauges(j, spot);
+  return g && { ...g, src: "legacy" };
 }
 // Ask both services at once and take the first that finds a gauge; null if neither does. This runs in the
 // background, after the forecast is on screen, so a slow USGS reply gets plenty of time.
@@ -922,4 +923,24 @@ function skyStops({ sky, wx }) {
   return (SKIES[sky] && SKIES[sky][wx]) || DAY[wx].map(c => sky === "day" ? c : mixDark(c, DIM[sky]));
 }
 
-if (typeof module !== "undefined") module.exports = { tailwaterEstimate, waterTrend, livesAt, speciesFor, loadGauge, loadLive, loadLiveMany, waterEstimate, waterEstimates, waterCalibration, parseLatestOgc, trendFromOgc, usesGauge, blendedScores, whenWord, dayParts, skyStops, sceneOf, scoreTrip, reportCard, BANDS, parseCoords, dayWord, fmtRange, parseGauges, milesBetween, waterOf, SPECIES, STRUCTURES, WATER_TYPES, astroEvents, moonIllum, moonPhaseName, bodyAlt, sunCoords, deriveHours, manualCond, buildCtx, headline, conditionTips, structureTip, bestWindows, phaseOf, tempFit, similarity, snapFromCtx, fmtTime, scoreLabel };
+/* ---------------------------------------------------------------- where you catch fish (locations stay on the phone) */
+const FIX_MAX_ACC = 100; // metres: a worse GPS fix can't tell one point from the next
+function cleanFix(c) {
+  if (!c || !isFinite(c.latitude) || !isFinite(c.longitude) || Math.abs(c.latitude) > 90 || Math.abs(c.longitude) > 180) return null;
+  const acc = Math.round(c.accuracy || 0);
+  return { lat: Math.round(c.latitude * 1e5) / 1e5, lon: Math.round(c.longitude * 1e5) / 1e5, acc, ok: acc <= FIX_MAX_ACC };
+}
+// Groups of catches made within `radius` metres of each other (greedy, the centre follows the group), most fish first.
+function catchClusters(catches, radius = 45) {
+  const groups = [];
+  for (const c of catches.filter(c => c.loc && c.count > 0).sort((a, b) => a.t - b.t)) {
+    const n = c.count || 1;
+    let g = groups.find(g => milesBetween(g, c.loc) * 1609.34 <= radius);
+    if (!g) { g = { lat: c.loc.lat, lon: c.loc.lon, fish: 0, items: [] }; groups.push(g); }
+    g.lat = (g.lat * g.fish + c.loc.lat * n) / (g.fish + n); g.lon = (g.lon * g.fish + c.loc.lon * n) / (g.fish + n);
+    g.fish += n; g.items.push(c);
+  }
+  return groups.sort((a, b) => b.fish - a.fish);
+}
+
+if (typeof module !== "undefined") module.exports = { cleanFix, catchClusters, FIX_MAX_ACC, tailwaterEstimate, waterTrend, livesAt, speciesFor, loadGauge, loadLive, loadLiveMany, waterEstimate, waterEstimates, waterCalibration, parseLatestOgc, trendFromOgc, usesGauge, blendedScores, whenWord, dayParts, skyStops, sceneOf, scoreTrip, reportCard, BANDS, parseCoords, dayWord, fmtRange, parseGauges, milesBetween, waterOf, SPECIES, STRUCTURES, WATER_TYPES, astroEvents, moonIllum, moonPhaseName, bodyAlt, sunCoords, deriveHours, manualCond, buildCtx, headline, conditionTips, structureTip, bestWindows, phaseOf, tempFit, similarity, snapFromCtx, fmtTime, scoreLabel };

@@ -174,6 +174,38 @@ function reportCardHtml(rc) {
     <p class="small muted">${rc.trips} trip${rc.trips === 1 ? "" : "s"} · ${x(rc.all.hours)} h · ${rc.all.fish} fish. Only trips you start in the app, or log as past trips, count.</p></section>`;
 }
 
+/* ---------------------------------------------------------------- where a catch happened (kept on this phone) */
+const wantLoc = () => LS.get("fishcast.saveLoc", true) !== false;
+const feet = m => Math.max(5, Math.round(m * 3.28084 / 5) * 5);
+function setLocNote(f) {
+  const el = $("#locNote"); if (!el) return;
+  el.textContent = !f ? "Finding where you are…" : f.err === "denied" ? "Location is off for Fishcast, so this catch won't have one."
+    : f.err || !f.lat ? "Couldn't get a location." : f.ok ? `Got your spot, within about ${feet(f.acc)} ft.` : `GPS is only good to about ${feet(f.acc)} ft here, too rough to save.`;
+}
+// Starts a GPS fix when the catch form opens, so it's ready by the time you tap Save.
+function startFix() {
+  if (!navigator.geolocation) { S.fixP = Promise.resolve({ err: "unavailable" }); setLocNote({ err: "unavailable" }); return; }
+  S.fixP = new Promise(resolve => navigator.geolocation.getCurrentPosition(
+    p => { const f = cleanFix(p.coords) || { err: "failed" }; setLocNote(f); resolve(f); },
+    e => { const f = { err: e && e.code === 1 ? "denied" : "failed" }; setLocNote(f); resolve(f); },
+    { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 })); // always a fresh reading: a catch is where you are now
+}
+// Popup text and the busiest area for the Catches tab's map.
+function catchPoints(located, tz) {
+  return located.map(e => ({ lat: e.loc.lat, lon: e.loc.lon, n: e.count || 1,
+    html: `<div class="mpop"><b>${e.count > 1 ? e.count + " × " : ""}${esc(SPECIES[e.species]?.name || e.species || "Fish")}${e.length ? ` · ${esc(e.length)} in` : ""}</b><span class="small">${esc(e.lure || "")}${e.lure ? " · " : ""}${fmtDate(e.t, tz)} ${fmtTime(e.t, tz)}</span></div>` }));
+}
+function catchMapCard(located) {
+  const fish = fishIn(located), top = catchClusters(located)[0];
+  const area = top && top.fish >= 3 && top.fish >= 0.4 * fish ? top : null, lures = area ? tally(area.items, "lure") : [];
+  const lead = lures[0] && lures[0][1] >= area.fish / 2 ? `, mostly on ${esc(lures[0][0])}` : "";
+  return { area, html: `<section class="card" aria-label="Where you caught fish"><h3>Where you've caught fish</h3>
+    <p class="small muted">${fish} fish with a saved location. Locations stay on this phone.</p>
+    ${area ? `<p class="verdict">${area.fish} of ${fish} fish came from within about 50 yards of one spot${lead}. That may also just be where you fish most.</p>` : ""}
+    <div class="mapcard small"><div id="catchMap" class="mapbox" aria-label="Map of your catches"></div><button type="button" class="btn sm maplayer" data-act="mapLayer">${layerPref() === "satellite" ? "Map view" : "Satellite"}</button></div>
+    <p class="small muted">Pinch to zoom. Tap a pin for details.</p></section>` };
+}
+
 /* ---------------------------------------------------------------- small UI pieces */
 let toastTimer;
 function toast(msg, action) {
@@ -308,6 +340,7 @@ function render() {
   $$(".navbtn").forEach(b => b.dataset.tab === S.tab ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
   $("#fab").hidden = S.tab === "spots";
   $("#refreshBtn").classList.toggle("spin", !!S.loading[spot.id] || (S.tab === "spots" && S.warming));
+  dropCatchMap();
   if (!(S.tab === "spots" && S.spotsMode === "map")) { dropSpotsMap(); delete view.dataset.screen; }
   // Redrawing resets sideways-scrolling rows (species chips, best times); keep them where they were.
   const rows = $$(".chipbar, .hscroll").map(el => [el.className, el.scrollLeft]);
@@ -507,7 +540,7 @@ function renderSpots() {
     <p class="small muted">See the bite score for a spot on your home screen or lock screen without opening the app.</p>
     <div class="row"><button class="btn accent" data-act="widget" data-id="${esc(curSpot().id)}">Set up a widget</button></div></section>`;
   html += `<section class="card" aria-label="Backup"><h3>Backup</h3>
-    <p class="small muted">Your spots and catches are saved only on this device. Save a backup now and then, or to move to a new phone.</p>
+    <p class="small muted">Your spots and catches are saved only on this device. Save a backup now and then, or to move to a new phone. A backup includes where you saved catches, so share it carefully.</p>
     <div class="row"><button class="btn ghost" data-act="export">Save backup</button><label class="btn ghost" for="importFile">Restore backup</label><input type="file" id="importFile" accept="application/json,.json" hidden></div></section>
     <p class="small muted">Weather from Open-Meteo. Scores are rules of thumb; your catch log is what makes them specific to your water.</p>`;
   view.innerHTML = html;
@@ -541,18 +574,21 @@ function renderLog() {
       <details><summary>All patterns</summary><div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(240px,1fr));margin-top:8px">${groups.map(sec).join("")}</div></details>
     </section>`;
   }
+  const located = spot.example ? [] : catches.filter(e => e.loc), cm = located.length ? catchMapCard(located) : null;
+  if (cm) html += cm.html;
   const history = here.concat(myTrips.filter(t => t.end).map(t => ({ ...t, isTrip: true, t: t.start }))).sort((a, b) => b.t - a.t);
   const tripItem = e => { const w = (e.hours || []).reduce((a, h) => a + h.frac, 0), avg = w ? Math.round(e.hours.reduce((a, h) => a + h.score * h.frac, 0) / w) : null, n = e.fish ?? fishIn(tripCatches(e));
     return `<div class="item trip"><div class="head"><span style="display:flex;flex-direction:column;min-width:0"><b>Trip · ${fmtDur(e.end - e.start)} · ${n} fish</b><span class="small muted">${fmtDate(e.start, tz)} · ${fmtTime(e.start, tz)}–${fmtTime(e.end, tz)}</span></span>
       <button class="iconbtn del" data-act="delTrip" data-id="${esc(e.id)}" aria-label="Delete this trip">${ICON_TRASH}</button></div>
       <span class="small">${avg == null ? "Too long ago to grade against the forecast." : `Forecast averaged <b style="color:${scoreColor(avg)}">${scoreLabel(avg)} (${avg})</b>`}${e.tried ? " · " + esc(e.tried) : ""}</span></div>`; };
   if (history.length) html += `<section class="list" aria-label="History">${history.map(e => e.isTrip ? tripItem(e) : `<div class="item">
-    <div class="head"><span style="display:flex;flex-direction:column;min-width:0"><b>${e.count > 0 ? `${e.count > 1 ? e.count + " × " : ""}${esc(SPECIES[e.species]?.name || e.species)}${e.length ? ` · ${esc(e.length)} in` : ""}` : `No bites · ${esc(e.hours)} h`}</b><span class="small muted">${fmtDate(e.t, tz)} · ${fmtTime(e.t, tz)}</span></span>
+    <div class="head"><span style="display:flex;flex-direction:column;min-width:0"><b>${e.count > 0 ? `${e.count > 1 ? e.count + " × " : ""}${esc(SPECIES[e.species]?.name || e.species)}${e.length ? ` · ${esc(e.length)} in` : ""}` : `No bites · ${esc(e.hours)} h`}</b><span class="small muted">${fmtDate(e.t, tz)} · ${fmtTime(e.t, tz)}${e.loc ? ` · <span class="pinmark" title="Location saved">${ICON_PIN}${feet(e.loc.acc)} ft</span>` : ""}</span></span>
       ${e.example ? "" : `<button class="iconbtn del" data-act="delEntry" data-id="${esc(e.id)}" aria-label="Delete this entry">${ICON_TRASH}</button>`}</div>
     ${e.lure || e.depth || e.notes ? `<span class="small">${[e.lure, e.depth ? e.depth + " ft" : "", e.notes].filter(Boolean).map(esc).join(" · ")}</span>` : ""}
     ${e.snap ? `<span class="small muted">${[e.snap.water + "°F water", LABELS.trend[e.snap.trend] && LABELS.trend[e.snap.trend].toLowerCase() + " pressure", LABELS.sky[e.snap.sky] && LABELS.sky[e.snap.sky].toLowerCase(), LABELS.light[e.snap.light] && LABELS.light[e.snap.light].toLowerCase(), e.snap.wind != null ? `wind ${e.snap.wind} mph ${e.snap.windDir || ""}`.trim() : ""].filter(Boolean).map(esc).join(" · ")}</span>` : ""}
   </div>`).join("")}</section>`;
   view.innerHTML = html;
+  if (cm) showCatchMap($("#catchMap"), catchPoints(located, tz), cm.area && { lat: cm.area.lat, lon: cm.area.lon, r: 45 });
 }
 
 /* ---------------------------------------------------------------- sheets */
@@ -595,9 +631,11 @@ function logSheet(kind) {
       <div class="field"><span class="label">How many</span>${stepper("lCount", 1, 1, 1)}</div></div>
     <details><summary>Depth and notes</summary><div class="grid2" style="margin-top:8px"><label class="field"><span class="label">Depth (ft)</span><input type="number" id="lDepth" inputmode="numeric"></label>
       <label class="field"><span class="label">Notes</span><input type="text" id="lNotes" placeholder="Windy side of the point"></label></div></details>
+    <div class="locrow"><label class="chip"><input type="checkbox" id="lSaveLoc"${wantLoc() ? " checked" : ""}>Save where I am</label><span class="small muted" id="locNote"></span></div>
     <button class="btn big accent" type="submit">Save catch</button>
     <button type="button" class="linkbtn" data-act="logBlank">Forgot to start a trip? Log a past trip</button>
   </form>`);
+  if (wantLoc()) { setLocNote(null); startFix(); } else S.fixP = null;
 }
 
 function endTripSheet() {
@@ -667,7 +705,7 @@ function readingSheet() {
   const spot = curSpot(), cond = cachedCond(spot.id), salt = envOf(spot) === "salt";
   const w = cond ? waterOf(spot, cond) : { v: 60, src: "estimate" }, tide = tideOf(spot), g = cond && cond.gauge, tz = cond ? cond.tz : deviceTz();
   const gaugeHtml = g ? `<div class="field"><span class="label">Nearest USGS gauge</span>
-      <p class="small"><b>${esc(titleCase(g.name))}</b>, ${Math.round(g.dist)} mi away: ${g.f}°F at ${fmtTime(g.at, tz)}${g.spanH >= 36 ? `, ${g.change >= 0 ? "up" : "down"} ${Math.abs(g.change)}°F in ${Math.round(g.spanH / 24)} days` : ""}.</p>
+      <p class="small"><b>${esc(titleCase(g.name))}</b>, ${Math.round(g.dist)} mi away${g.src ? ` (${g.src === "new" ? "new USGS service" : "old USGS service"})` : ""}: ${g.f}°F at ${fmtTime(g.at, tz)}${g.spanH >= 36 ? `, ${g.change >= 0 ? "up" : "down"} ${Math.abs(g.change)}°F in ${Math.round(g.spanH / 24)} days` : ""}.</p>
       <div class="chips">${chip("radio", "rdGauge", "on", "Use it here", usesGauge(spot))}${chip("radio", "rdGauge", "off", "Don't use it here", !usesGauge(spot))}</div>
       <span class="small muted">${spot.water === "pond" ? "Ponds don't use a gauge unless you turn it on. River water rarely matches a small pond, which warms and cools with the air much faster." : "A river gauge can read a few degrees off from a lake. Your own reading always comes first."}</span></div>`
     : !salt && cond && cond.mode === "live" ? `<p class="small muted">No USGS water-temperature gauge within 20 miles has reported in the last day, so Fishcast estimates it from air temperatures.</p>` : "";
@@ -896,6 +934,10 @@ document.addEventListener("change", e => {
   const t = e.target;
   if (t.name === "fWater") fillEnvBoxes(checked("fSpecies"), checked("fStruct"));
   else if (t.id === "fCoords") coordFeedback(t.value);
+  else if (t.id === "lSaveLoc") {
+    LS.set("fishcast.saveLoc", t.checked);
+    if (t.checked) { setLocNote(null); startFix(); } else { S.fixP = null; $("#locNote").textContent = ""; }
+  }
   else if (t.name === "lLure") { const o = $("#lLureOther"); o.hidden = t.value !== "__other"; if (!o.hidden) o.focus(); }
   else if (t.id === "importFile" && t.files[0]) { importBackup(t.files[0]); t.value = ""; }
 });
@@ -926,8 +968,20 @@ document.addEventListener("submit", e => {
     if (trip && trip.spotId === spot.id) entry.tripId = trip.id;
     if (f.dataset.kind === "blank") Object.assign(entry, { count: 0, hours: Number($("#lHours").value) || 0, notes: "" });
     else Object.assign(entry, { species: $('input[name="lSpecies"]:checked')?.value || curSpecies(spot), length: $("#lLen").value, depth: $("#lDepth").value, notes: $("#lNotes").value.trim(), count: Math.max(1, Math.round(Number($("#lCount").value) || 1)) });
-    const eid = uid("catch"); Store.put(eid, entry); closeSheet(); buzz(); render();
-    toast(entry.count ? "Catch saved" : "Trip saved", { label: "Undo", fn: () => { Store.del(eid); render(); } });
+    // Location: the fix started when the form opened; wait a few seconds for it if it isn't back yet.
+    const asked = f.dataset.kind !== "blank" && !!$("#lSaveLoc") && $("#lSaveLoc").checked;
+    const save = fix => {
+      if (fix && fix.ok) entry.loc = { lat: fix.lat, lon: fix.lon, acc: fix.acc };
+      const eid = uid("catch"); Store.put(eid, entry); closeSheet(); buzz(); render();
+      const why = !asked || (fix && fix.ok) ? "" : fix && fix.lat ? " (no location, GPS was too rough here)" : " (no location)";
+      toast((entry.count ? "Catch saved" : "Trip saved") + why, { label: "Undo", fn: () => { Store.del(eid); render(); } });
+    };
+    if (f.dataset.saving) return;
+    if (asked && S.fixP) {
+      f.dataset.saving = "1";
+      const btn = f.querySelector('button[type="submit"]'); btn.disabled = true; btn.textContent = "Getting your spot…";
+      Promise.race([S.fixP, new Promise(r => setTimeout(() => r(null), 5000))]).then(save);
+    } else save(null);
   } else if (f.id === "endTripForm") {
     const t = activeTrip(); if (!t) { closeSheet(); return; }
     const tspot = spots().find(s => s.id === t.spotId) || spot, hrs = Math.max(0.25, Number($("#tHours").value) || 0.25);

@@ -36,7 +36,7 @@ function setBase(map, name) {
   LS.set("fishcast.layer", name);
   $$('[data-act="mapLayer"]').forEach(b => { b.textContent = name === "satellite" ? "Map view" : "Satellite"; });
 }
-const activeMap = () => (picker && picker.map) || spotsMap;
+const activeMap = () => (picker && picker.map) || spotsMap || catchMap;
 function toggleLayer() { const m = activeMap(); if (m) setBase(m, layerPref() === "satellite" ? "street" : "satellite"); }
 function locate(map, zoom, quiet) {
   if (!navigator.geolocation) { if (!quiet) toast("Location isn't available on this device."); return; }
@@ -116,4 +116,28 @@ function updateSpotMarkers(fit) {
 function dropSpotsMap() {
   if (spotsMap) spotsMap.remove();
   spotsMap = null; markers.clear();
+}
+
+/* ---------------------------------------------------------------- catch map (Catches tab) */
+let catchMap = null;
+// pts: [{ lat, lon, n, html }]; area: optional { lat, lon, r } ring around the busiest spot.
+// On a phone one finger scrolls the page (the map is in the middle of it); pinch to zoom.
+async function showCatchMap(el, pts, area) {
+  let Lf;
+  try { Lf = await loadLeaflet(); } catch (e) { el.innerHTML = mapError; return; }
+  if (!el || !el.isConnected) return;
+  dropCatchMap();
+  catchMap = Lf.map(el, { zoomControl: !Lf.Browser.mobile, dragging: !Lf.Browser.mobile, scrollWheelZoom: false });
+  setBase(catchMap, layerPref());
+  if (area) Lf.circle([area.lat, area.lon], { radius: area.r, color: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#e4560a", weight: 2, dashArray: "6 6", fillOpacity: 0.1, interactive: false }).addTo(catchMap);
+  for (const p of pts) {
+    const icon = Lf.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13], popupAnchor: [0, -13], html: `<div class="cpin">${p.n > 1 ? p.n : ""}</div>` });
+    Lf.marker([p.lat, p.lon], { icon, keyboard: true }).addTo(catchMap).bindPopup(p.html);
+  }
+  if (pts.length === 1) catchMap.setView([pts[0].lat, pts[0].lon], 17);
+  else catchMap.fitBounds(Lf.latLngBounds(pts.map(p => [p.lat, p.lon])), { padding: [30, 30], maxZoom: 18 });
+}
+function dropCatchMap() {
+  if (catchMap) catchMap.remove();
+  catchMap = null;
 }

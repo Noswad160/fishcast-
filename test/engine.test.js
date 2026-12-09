@@ -248,13 +248,14 @@ test("reads the new USGS Water Data API: nearest fresh gauge, °F, 3-day change 
     const t0 = Date.now(), r = await E.loadGauge(lake);
     assert.ok(Date.now() - t0 < 1000, "doesn't wait for the old service");
     assert.strictEqual(r.name, "TENNESSEE RIVER AT GUNTERSVILLE, AL"); assert.strictEqual(r.change, -3.6);
+    assert.strictEqual(r.src, "new");
   });
 });
 
 test("falls back to the old USGS service when the new one fails, and gives up cleanly when both do", async () => {
   const legacy = { value: { timeSeries: [{ sourceInfo: { siteName: "OLD RIVER", siteCode: [{ value: "1" }], geoLocation: { geogLocation: { latitude: 34.45, longitude: -86.25 } } },
     variable: { unit: { unitCode: "deg C" }, noDataValue: -999999 }, values: [{ value: [{ value: "15", dateTime: new Date(Date.now() - 36e5).toISOString() }] }] }] } };
-  await withFetch([[/api\.waterdata/, "fail"], [/waterservices/, legacy]], async () => assert.strictEqual((await E.loadGauge(lake)).name, "OLD RIVER"));
+  await withFetch([[/api\.waterdata/, "fail"], [/waterservices/, legacy]], async () => { const g = await E.loadGauge(lake); assert.strictEqual(g.name, "OLD RIVER"); assert.strictEqual(g.src, "legacy"); });
   await withFetch([[/api\.waterdata/, "fail"], [/waterservices/, "fail"]], async () => assert.strictEqual(await E.loadGauge(lake), null));
 });
 
@@ -379,4 +380,22 @@ test("the water temperature is projected through the forecast, so a cold front c
   assert.strictEqual(Math.round(read.waterAt(now + 60 * 36e5) - 70), Math.round(ctx.waterAt(now + 60 * 36e5) - w));
   const typed = ctxWith(base);
   assert.strictEqual(typed.waterAt(now + 60 * 36e5), typed.water.v);
+});
+
+test("a GPS reading is kept only when it's precise enough to tell one point from the next", () => {
+  assert.deepStrictEqual(E.cleanFix({ latitude: 35.2501234, longitude: -91.7365678, accuracy: 8.4 }), { lat: 35.25012, lon: -91.73657, acc: 8, ok: true });
+  assert.strictEqual(E.cleanFix({ latitude: 35.25, longitude: -91.73, accuracy: 100 }).ok, true);
+  assert.strictEqual(E.cleanFix({ latitude: 35.25, longitude: -91.73, accuracy: 140 }).ok, false);
+  for (const bad of [null, undefined, {}, { latitude: NaN, longitude: 1 }, { latitude: 95, longitude: 1 }]) assert.strictEqual(E.cleanFix(bad), null);
+});
+
+test("catches made close together form one group; far ones, blanks and unlocated ones don't", () => {
+  const at = (dLat, n, t, lure = "Chatterbait") => ({ kind: "catch", t, count: n, lure, loc: { lat: 35.25 + dLat, lon: -91.74, acc: 6 } });   // 0.0001° of latitude is about 11 m
+  const list = [at(0, 1, 1), at(0.0001, 1, 2), at(0.0002, 1, 3, "Jig"), at(0.0002, 2, 4), at(0.005, 1, 5), { kind: "catch", t: 6, count: 0, loc: { lat: 35.25, lon: -91.74 } }, { kind: "catch", t: 7, count: 1 }];
+  const cl = E.catchClusters(list);
+  assert.strictEqual(cl.length, 2);
+  assert.strictEqual(cl[0].fish, 5); assert.strictEqual(cl[0].items.length, 4);
+  assert.strictEqual(cl[1].fish, 1);
+  assert.ok(Math.abs(cl[0].lat - 35.25) < 0.0003 && Math.abs(cl[0].lon + 91.74) < 1e-9);
+  assert.deepStrictEqual(E.catchClusters([{ t: 1, count: 1 }]), []);
 });
